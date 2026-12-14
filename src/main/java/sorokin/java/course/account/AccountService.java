@@ -1,36 +1,41 @@
 package sorokin.java.course.account;
 
+import org.hibernate.SessionFactory;
 import org.springframework.stereotype.Component;
-import sorokin.java.course.account.Account;
+import sorokin.java.course.config.TransactionHelper;
 import sorokin.java.course.user.User;
 
 import java.util.HashMap;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 @Component
 public class AccountService {
-
-    private int idCounter;
+    private final TransactionHelper transactionHelper;
+    private final SessionFactory sessionFactory;
     private final Map<Integer, Account> accountMap;
     private final AccountProperties accountProperties;
 
-    public AccountService(AccountProperties accountProperties) {
-        this.idCounter = 0;
+    public AccountService(TransactionHelper transactionHelper,
+                          SessionFactory sessionFactory,
+                          AccountProperties accountProperties) {
         this.accountMap = new HashMap<>();
         this.accountProperties = accountProperties;
+        this.transactionHelper = transactionHelper;
+        this.sessionFactory = sessionFactory;
     }
 
     public Account createAccount(User user) {
         if (user == null) {
             throw new IllegalArgumentException("user must not be null");
         }
-        idCounter++;
-        Account newAccount = new Account(idCounter, user.getId(), accountProperties.getDefaultAmount());
-        accountMap.put(idCounter, newAccount);
-        return newAccount;
+        Account account = new Account(user, accountProperties.getDefaultAmount());
+
+        return transactionHelper.executeInTransactionOrJoin(() -> {
+            sessionFactory.getCurrentSession().persist(account);
+            return account;
+        });
     }
 
     public Optional<Account> findAccountById(Integer id) {
@@ -40,7 +45,7 @@ public class AccountService {
 
     public List<Account> getUserAccounts(Integer userId) {
         return accountMap.values().stream()
-                .filter(it -> userId.equals(it.getUserId()))
+                .filter(it -> userId.equals(it.getUser()))
                 .toList();
     }
 
@@ -72,18 +77,18 @@ public class AccountService {
         validatePositiveId(accountId, "account id");
         Account accountToClose = findAccountById(accountId)
                 .orElseThrow(() -> new IllegalArgumentException("No such account: id=%s".formatted(accountId)));
-        var userId = accountToClose.getUserId();
-        var userAccounts = getUserAccounts(userId);
-        if (userAccounts.size() == 1) {
-            throw new IllegalStateException("Can't close the only one account");
-        }
-        var accountToTransferMoney = userAccounts.stream()
-                .filter(it -> it.getId() != accountId)
-                .min(Comparator.comparingInt(Account::getId))
-                .orElseThrow();
-
-        var newAmount = Math.addExact(accountToTransferMoney.getMoneyAmount(), accountToClose.getMoneyAmount());
-        accountToTransferMoney.setMoneyAmount(newAmount);
+        var userId = accountToClose.getUser();
+//        var userAccounts = getUserAccounts(userId);
+//        if (userAccounts.size() == 1) {
+//            throw new IllegalStateException("Can't close the only one account");
+//        }
+//        var accountToTransferMoney = userAccounts.stream()
+//                .filter(it -> it.getId() != accountId)
+//                .min(Comparator.comparingInt(Account::getId))
+//                .orElseThrow();
+//
+//        var newAmount = Math.addExact(accountToTransferMoney.getMoneyAmount(), accountToClose.getMoneyAmount());
+//        accountToTransferMoney.setMoneyAmount(newAmount);
         accountMap.remove(accountId);
         return accountToClose;
     }
@@ -106,7 +111,7 @@ public class AccountService {
                             .formatted(accountFrom.getId(), accountFrom.getMoneyAmount(), amount)
             );
         }
-        int amountToTransfer = accountTo.getUserId() == accountFrom.getUserId()
+        int amountToTransfer = accountTo.getUser() == accountFrom.getUser()
                 ? amount
                 : (int) Math.round(amount * (1 - accountProperties.getTransferCommission()));
         int sourceAfter = Math.subtractExact(accountFrom.getMoneyAmount(), amount);
